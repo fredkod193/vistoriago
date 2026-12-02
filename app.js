@@ -5,6 +5,7 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 const norm = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const STOP = new Set(['de', 'da', 'do', 'das', 'dos', 'a', 'o', 'e', 'em', 'para', 'por', 'com', 'na', 'no', 'nas', 'nos', 'um', 'uma', 'as', 'os', 'ou', 'que', 'se', 'ao', 'aos', 'qual', 'quais', 'como']);
 const APPNAME = 'VistoriaGO';
+const APPVER = '2.5';
 const TIPOS = { NT: 'Normas Técnicas', OT: 'Orientações Técnicas', NP: 'Notas p/ Projeto', LEI: 'Lei 15.802', NBR: 'NBR 10897', ALT: 'Alterações', REV: 'Revogadas' };
 
 const S = { docs: {}, byDoc: {}, chunks: [], revLoaded: false, types: new Set(['NT', 'OT', 'NP', 'LEI', 'NBR', 'ALT']) };
@@ -26,16 +27,23 @@ function loadScript(src) {
 }
 async function boot() {
   applyTheme();
-  await loadScript('data/catalogo.js');
-  await loadScript('data/modelos.js');
-  await loadScript('data/exig.js'); await loadScript('data/mapa.js'); await loadScript('data/tabpages.js');
-  CAT.docs.forEach(d => S.docs[d.id] = d);
-  const total = CAT.pacotes.length;
-  for (let k = 0; k < total; k++) {
-    await loadScript(CAT.pacotes[k]);
-    $('#splash-bar').style.width = Math.round((k + 1) / total * 100) + '%';
+  try {
+    await loadScript('data/catalogo.js');
+    await loadScript('data/modelos.js');
+    await loadScript('data/exig.js'); await loadScript('data/mapa.js'); await loadScript('data/tabpages.js');
+    await loadScript('data/siapi.js');
+    CAT.docs.forEach(d => S.docs[d.id] = d);
+    if (!CAT.divisoes.some(x => x.cod === 'H-6')) { const k = CAT.divisoes.findIndex(x => x.cod === 'H-5'); CAT.divisoes.splice(k + 1, 0, { cod: 'H-6', nome: 'Clínica e consultório (numeração anterior — atual H-5)' }); }
+    const total = CAT.pacotes.length;
+    for (let k = 0; k < total; k++) {
+      await loadScript(CAT.pacotes[k]);
+      $('#splash-bar').style.width = Math.round((k + 1) / total * 100) + '%';
+    }
+    if (window.PWA_BOOT) await window.PWA_BOOT();
+  } catch (e) {
+    $('#splash-msg').textContent = 'Falha ao carregar os dados do aplicativo. Feche e abra novamente; se persistir, reinstale o app.';
+    return;
   }
-  if (window.PWA_BOOT) await window.PWA_BOOT();
   $('#splash').classList.add('out');
   setTimeout(() => $('#splash').remove(), 400);
   window.addEventListener('hashchange', route);
@@ -62,8 +70,9 @@ function route() {
   const [r, ...a] = h.split('/');
   $('#sheet').hidden = true;
   document.body.classList.remove('mapmode'); window.onresize = null;
-  const tab = { '': 'home', busca: 'busca', exig: 'home', lib: 'home', salvos: 'home', doc: 'busca', modelos: 'modelos', notas: 'notas', nota: 'notas', mapa: 'mapa' }[r] || 'home';
+  const tab = { '': 'home', busca: 'busca', exig: 'home', lib: 'home', salvos: 'home', doc: 'busca', modelos: 'modelos', notas: 'notas', nota: 'notas', mapa: 'mapa', siapi: 'siapi' }[r] || 'home';
   document.querySelectorAll('#tabs a').forEach(x => x.classList.toggle('on', x.dataset.tab === tab));
+  if (r === 'siapi') return a[0] === 'rel' ? viewSiapiRel() : viewSiapi(a.join('/'));
   if (r === 'busca') return viewBusca(a.join('/'));
   if (r === 'lib') return viewLib(a[0] || 'NT');
   if (r === 'doc') return viewDoc(a[0], +a[1] || 0, a.slice(2).join('/'));
@@ -112,6 +121,7 @@ function viewHome() {
   setView(`
     <div class="sec-title">Ferramentas de vistoria</div>
     <div class="big4">
+      <a class="b4 c5 wide" href="#/siapi"><svg><use href="#i-siapi"/></svg><b>Check-list do SIAPI</b><span>${SIAPI.itens.length} exigências do formulário digital · marque, observe e copie nº/texto${siapiRel().itens.length ? ` · <u>${siapiRel().itens.length} no relatório atual</u>` : ''}</span></a>
       <a class="b4 c1" href="#/modelos"><svg><use href="#i-clip"/></svg><b>Check-list de exigências</b><span>${MODELOS.modelos.length} textos prontos · copiar e colar</span></a>
       <a class="b4 c2" href="#/notas"><svg><use href="#i-note"/></svg><b>Notas</b><span>${nn ? nn + ' nota(s) salva(s)' : 'Anotações p/ o SIAPI'}</span></a>
       <a class="b4 c3" href="#/mapa"><svg><use href="#i-map"/></svg><b>Mapa</b><span>${MAPA.pages.length} mapas · busca por setor</span></a>
@@ -120,9 +130,9 @@ function viewHome() {
     <div class="sec-title">Normas — atalhos</div>
     <div class="tiles">${ATALHOS.map(([ic, t, s, doc, sec]) => `<a class="tile" href="${link(doc, sec)}"><svg><use href="#${ic}"/></svg><b>${t}</b><small>${s}</small></a>`).join('')}</div>
     <div class="sec-title">Acervo</div>
-    <div class="chips" style="flex-wrap:wrap">${Object.entries(TIPOS).map(([t, n]) => `<a class="chip" href="#/lib/${t}">${n} · ${CAT.docs.filter(d => d.tipo === t).length}</a>`).join('')}<a class="chip" href="#/salvos">★ Salvos · ${store.get('salvos', []).length}</a></div>
+    <div class="chips" style="flex-wrap:wrap">${Object.entries(TIPOS).map(([t, n]) => `<a class="chip" href="#/lib/${t}">${n} · ${CAT.docs.filter(d => d.tipo === t).length}</a>`).join('')}<a class="chip" href="#/salvos">★ Salvos · ${store.get('salvos', []).length}</a><button class="chip" onclick="backupSheet()">⇅ Backup dos dados</button></div>
     ${rec.length ? `<div class="sec-title">Consultados recentemente</div><div class="list">${rec.map(r => itemChunk((S.byDoc[r.doc] || [])[r.k], null)).join('')}</div>` : ''}
-    <div class="foot"><div class="stripe"></div>${APPNAME} · base conferida em ${dataBR(CAT.verificado_em)}<br>Fonte: Normas Técnicas do CBMGO (bombeiros.go.gov.br), Lei 15.802/2006, ABNT NBR 10897 e Guia de Ruas de Goiânia/Aparecida.<br>Ferramenta de consulta — confira sempre o texto oficial vigente.<div class="credit">Desenvolvido por <b>Frederico Kennedy de Oliveira Domingos</b></div></div>`);
+    <div class="foot"><div class="stripe"></div>${APPNAME} v${APPVER} · base conferida em ${dataBR(CAT.verificado_em)}<br>Fonte: Normas Técnicas do CBMGO (bombeiros.go.gov.br), Lei 15.802/2006, ABNT NBR 10897 e Guia de Ruas de Goiânia/Aparecida.<br>Ferramenta de consulta — confira sempre o texto oficial vigente.<div class="credit">Desenvolvido por <b>Frederico Kennedy de Oliveira Domingos</b></div></div>`);
 }
 
 /* ---------- busca ---------- */
@@ -353,7 +363,7 @@ function tabelaDe(div) {
 }
 function hIndex(h, ter) { if (ter) return 0; if (h <= 6) return 1; if (h <= 12) return 2; if (h <= 23) return 3; if (h <= 30) return 4; return 5; }
 function parseCel(v) { v = (v || '').trim(); if (!v || v === '-' || v === '–') return null; return v.replace(/^X/, '').split(',').map(x => x.trim()).filter(Boolean); }
-const RANK = { ok: 4, cond: 3, rec: 2, no: 1 };
+const RANK = { ok: 4, info: 3.5, cond: 3, rec: 2, no: 1 };
 // avalia as notas da tabela com os dados informados (área, lotação, pavimentos)
 function avalia(notas, txt, c) {
   let st = 'ok', motivo = '';
@@ -455,12 +465,41 @@ function docsDe(c, lin) {
   if (med('Extintores')) add('Nota fiscal de compra/recarga dos extintores (empresa credenciada)', 'NT-01 7.7.3.10', 'ok', 'Com a quantidade de extintores instalados.');
   return D;
 }
+// Clínica e consultório sem internação: H-5 na NT-01/2026, ainda "H-6" nas NTs complementares (NT-08, 09, 11, 15, 17, 22)
+function clinicaH6(c, lin, add) {
+  const S = 'Clínica/consultório (H-6 nas NTs complementares)';
+  const area = c.area, alt = c.ter ? 0 : c.alt, temAlt = c.ter || !isNaN(c.alt);
+  const med = k => lin.find(x => x.st !== 'no-tab' && norm(x.m).startsWith(norm(k)));
+  const fmt = n => n.toLocaleString('pt-BR');
+  add(S, 'Carga de incêndio: 200 MJ/m² — risco baixo (CI ≤ 300 MJ/m²)', 'NT-14/2026 Anexo A (CNAE 8630-5, 8640-2, 8650-0, 8690-9); NT-01 Anexo A Tabela 3', 'info', 'Atividade médica ambulatorial, odontologia, diagnóstico por imagem, diálise, quimio/radioterapia, fisioterapia, psicologia, enfermagem e assemelhados sem internação.');
+  add(S, 'População: 1 pessoa por 7 m² de área do pavimento · capacidade da UP (0,55 m): acessos/descargas 60, escadas/rampas 45, portas 100', 'NT-11/2025 Anexo A, Tabela A1 (linha H-1, H-6) e nota (B)', 'info', !isNaN(area) ? `Estimativa para a área total informada: ≈ ${fmt(Math.ceil(area / 7))} pessoas (o dimensionamento é feito por pavimento).` : 'O cálculo é por pavimento (área do pavimento que abriga a população – nota E).');
+  add(S, 'Caminhamento máximo (grupo H) — sem chuveiros: piso de descarga 40 m / 45 m (saída única, sem/com detecção) e 50 m / 60 m (mais de uma saída); demais andares 35/35 m e 40/45 m. Com chuveiros: descarga 55/65 m e 75/90 m; demais andares 45/55 m e 65/75 m', 'NT-11/2025 Anexo B, Tabela B1', 'info', '');
+  if (temAlt) {
+    const esc_ = c.ter ? null : alt <= 6 ? ['NE', 'escada comum (não enclausurada)'] : alt <= 12 ? ['NE', 'escada comum (não enclausurada)'] : alt <= 30 ? ['EP', 'escada enclausurada protegida'] : alt <= 90 ? ['PF', 'escada à prova de fumaça'] : null;
+    add(S, esc_ ? `Tipo de escada: ${esc_[0]} – ${esc_[1]}` : c.ter ? 'Tipo de escada: edificação térrea (sem escada de emergência)' : 'Tipo de escada: altura acima de 90 m — ver NT-11', 'NT-11/2025 Anexo C, Tabela C1 (linha H-6)', c.ter ? 'no' : esc_ ? 'info' : 'cond', 'Tabela C1 para H-6: H ≤ 6 m NE · 6 < H ≤ 12 m NE · 12 < H ≤ 30 m EP · 30 < H ≤ 90 m PF.');
+    add(S, 'Elevador de emergência', 'NT-11/2025 5.9.1 a/b e 5.10.2.1; Tabela 6H.3 nota 4', alt > 60 ? 'ok' : 'no', alt > 60 ? 'Altura acima de 60 m (5.9.1 a).' : 'Para H-6 só seria exigido com área de refúgio (5.9.1 b), mas a área de refúgio é obrigatória apenas para E-6, H-2 e H-3 (5.10.2.1). Sem internação: exigido somente acima de 60 m.');
+    const ACOMP = [5000, 2500, 1500, 1000, 800, 2000], ci = hIndex(alt, c.ter);
+    const ch = med('Compartimentação horizontal');
+    add(S, `Área máxima de compartimentação: ${fmt(ACOMP[ci])} m²`, 'NT-09/2022 Anexo A (linha H-6)', ch && ch.st !== 'no' ? 'cond' : 'no', ch && ch.st !== 'no' ? 'Compartimentação horizontal exigida nesta coluna da Tabela 6H.3, podendo ser substituída por chuveiros automáticos (nota 1) ou por detecção + chuveiros (nota 2). Linha H-6: térrea 5.000 · H ≤ 6 2.500 · até 12 m 1.500 · até 23 m 1.000 · até 30 m 800 · acima de 30 m 2.000 m².' : 'Compartimentação horizontal não exigida pela tabela aplicada.');
+    // TRRF – NT-08/2026 Tabela A, linha "H-1 a H-6"
+    const cls = c.ter || alt <= 6 ? ['P1', 30] : alt <= 12 ? ['P2', 60] : alt <= 23 ? ['P3', 60] : alt <= 30 ? ['P4', 90] : alt <= 80 ? ['P5', 120] : alt <= 120 ? ['P6', 150] : alt <= 150 ? ['P7', 180] : ['P8', 180];
+    const p12 = cls[0] === 'P1' || cls[0] === 'P2';
+    const isen = c.ter ? 'A.2.3.8 b (térrea com carga ≤ 500 MJ/m²)' : p12 && area < 750 ? 'A.2.3.1 (classe P1/P2 com área < 750 m²)' : p12 && area < 1500 ? 'A.2.3.2 (P1/P2, área < 1.500 m² e carga ≤ 500 MJ/m²)' : '';
+    add(S, `TRRF da estrutura: ${cls[1]} min (classe ${cls[0]})${isen ? ' — isenta' : ''}`, 'NT-08/2026 Anexo A, Tabela A (linha H-1 a H-6) e item A.2', isen ? 'no' : 'info', (isen ? `Isenção ${isen}, salvo as exceções do A.2.2 (subsolo com mais de um piso ou > 500 m², garagem, escadas/elevadores de segurança, isolamento de risco e compartimentação). ` : '') + 'Subsolos: S1 (hs ≤ 10 m) 60 min · S2 (hs > 10 m) 90 min.');
+  }
+  add(S, 'Controle de fumaça natural, quando exigido: consultório médico/radiologia/estabelecimento hidroterápico = Classe 1', 'NT-15/2026 Parte 4; Tabela 6H.3 notas 9 e 10', 'cond', 'Exigido para garagens internas > 750 m² e em toda a edificação acima de 60 m.');
+  const hd = med('Hidrante');
+  if (hd && !isNaN(area)) { const R = [[2500, 5], [5000, 8], [10000, 12], [20000, 18], [50000, 25], [Infinity, 35]].find(([l]) => area <= l)[1];
+    add(S, `Hidrantes: sistema Tipo 1 · reserva técnica (RTI) mínima ${R} m³`, 'NT-22/2025 Tabela 3 (H-6)', hd.st === 'ok' ? 'ok' : hd.st === 'no' ? 'no' : 'cond', hd.st === 'ok' ? 'Para a área total informada.' : 'Quando o sistema for exigido (Tabela 6H.3 nota 5: área ≥ 1.500 m²).'); }
+  add(S, 'Brigada (se adotada): risco baixo, por pavimento/compartimento — pop. fixa até 2 → 1; de 3 a 10 → 2; acima de 10: +1 brigadista a cada grupo de até 20 pessoas; treinamento nível Básico', 'NT-17/2023 Anexo A, Tabela A.1 (H-6) e nota 5', 'rec', 'Brigada recomendatória para clínicas (Tabela 6H.3 nota 6; não consta da Tabela 5).');
+}
 // Sistemas específicos: fotovoltaico (NT-44/2025) e SAVE – recarga de veículos eletrificados (NT-45/2026)
 function especiais(c, lin) {
   const L = []; const add = (sec, t, ref, st, mot, doc) => L.push({ sec, t, ref, st, mot, doc: !!doc });
   const brig = lin.find(x => x.st !== 'no-tab' && /^brigada/i.test(x.m));
   const brigOk = brig && brig.st !== 'no';
   const hoje = new Date(), fimTrans = new Date('2026-11-15T00:00:00-03:00');
+  if (c.clin) clinicaH6(c, lin, add, brigOk);
   if (c.fv) {
     const S = 'Sistema fotovoltaico (NT-44/2025)';
     const t1 = c.fvt1, t2 = c.fvt2, tipo = t1 || t2;
@@ -576,6 +615,7 @@ function viewExig() {
         <option value="uni" ${st.a1 === 'uni' ? 'selected' : ''}>Residência exclusivamente unifamiliar (casa isolada)</option>
         <option value="mista" ${st.a1 === 'mista' ? 'selected' : ''}>Residência unifamiliar no pav. superior de edificação mista (até 2 pav., acessos independentes)</option>
         <option value="cond" ${st.a1 === 'cond' ? 'selected' : ''}>Condomínio residencial unifamiliar / loteamento (áreas comuns)</option></select></div>
+      <div id="fintw" hidden><label class="chk"><input id="fint" type="checkbox" ${st.intern ? 'checked' : ''}>Possui internação (leitos) — passa a ser H-3</label></div>
       <div class="row2"><div><label for="farea">Área total construída (m²)</label><input id="farea" type="number" inputmode="decimal" min="0" step="any" value="${esc(st.area)}" placeholder="ex.: 1200"></div>
       <div><label for="falt">Altura H (m)</label><input id="falt" type="number" inputmode="decimal" min="0" step="any" value="${esc(st.alt)}" placeholder="ex.: 14"></div></div>
       <div class="row2"><div><label for="flot">Lotação (pessoas)</label><input id="flot" type="number" inputmode="numeric" min="0" value="${esc(st.lot)}" placeholder="opcional"></div>
@@ -599,16 +639,20 @@ function viewExig() {
     </div><div id="fres"></div>
     <div class="warn" style="margin-top:14px">Altura conforme Tabela 2 e notas genéricas da NT-01. Medidas pelas Tabelas 5 e 6 do Anexo A; documentos exigíveis na vistoria pelos itens 7.6, 7.7 e 7.10 da NT-01 (anexos de projeto/análise, como B, L e T, e formulários administrativos, como C, F, H e J, não entram), NT-17, NT-28 e NT-30. Itens que dependem de dados não informados aparecem como <b>condicionais</b>. Confira sempre as Tabelas 7 (subsolos) e 8 (riscos específicos).</div>`);
   const colsFor = div => { const r = tabelaDe(div); return r && r.b.cols.length !== 6 && r.b.cols.length > 1 ? r.b.cols : null; };
-  const sync = () => { const d = $('#fdiv').value; const c = colsFor(d); $('#fcolw').hidden = !c; if (c) $('#fcol').innerHTML = c.map((x, i) => `<option value="${i}" ${i === +st.col ? 'selected' : ''}>${esc(x)}</option>`).join(''); $('#fa1w').hidden = d !== 'A-1'; }; const subs = () => { $('#ffvw').hidden = !$('#ffv').checked; $('#fsavew').hidden = !$('#fsave').checked; $('#fpiscw').hidden = !$('#fpisc').checked; }; $('#ffv').onchange = subs; $('#fsave').onchange = subs; $('#fpisc').onchange = subs; subs(); if (st.pTipo) $('#fptipo').value = st.pTipo;
+  const sync = () => { const d = $('#fdiv').value; const c = colsFor(d); $('#fcolw').hidden = !c; if (c) $('#fcol').innerHTML = c.map((x, i) => `<option value="${i}" ${i === +st.col ? 'selected' : ''}>${esc(x)}</option>`).join(''); $('#fa1w').hidden = d !== 'A-1'; $('#fintw').hidden = !['H-5', 'H-6'].includes(d); }; const subs = () => { $('#ffvw').hidden = !$('#ffv').checked; $('#fsavew').hidden = !$('#fsave').checked; $('#fpiscw').hidden = !$('#fpisc').checked; }; $('#ffv').onchange = subs; $('#fsave').onchange = subs; $('#fpisc').onchange = subs; subs(); if (st.pTipo) $('#fptipo').value = st.pTipo;
   $('#fdiv').onchange = sync; sync();
   const box = (h, b) => `<div class="result"><div class="rh">${h}</div><div class="rb">${b}</div></div>`;
   const calc = () => {
-    const div = $('#fdiv').value, area = parseFloat($('#farea').value), alt = parseFloat($('#falt').value), ter = $('#fter').checked;
+    // H-6 (numeração anterior / NTs complementares) = H-5 da NT-01/2026; com internação → H-3 (nota genérica "a" da Tabela 6H.3)
+    const divSel = $('#fdiv').value, intern = ['H-5', 'H-6'].includes(divSel) && $('#fint').checked;
+    const div = intern ? 'H-3' : divSel === 'H-6' ? 'H-5' : divSel;
+    const clin = ['H-5', 'H-6'].includes(divSel) && !intern;
+    const area = parseFloat($('#farea').value), alt = parseFloat($('#falt').value), ter = $('#fter').checked;
     const lot = parseFloat($('#flot').value), pav = parseFloat($('#fpav').value), glp = $('#fglp').value, a1 = $('#fa1').value, piro = $('#fpiro').checked;
     const K = ['fv', 'fvt1', 'fvt2', 'fvTel', 'fvCarp', 'fvSolo', 'fvBat', 'save', 'svExt', 'svInt', 'svM12', 'svM3', 'svM4', 'svAnt', 'pisc', 'pNoite', 'pBrinq', 'pOnda', 'pFundo', 'pRestr', 'pL50'], IDS = ['ffv', 'ffvt1', 'ffvt2', 'ffvtel', 'ffvcarp', 'ffvsolo', 'ffvbat', 'fsave', 'fsvext', 'fsvint', 'fsvm12', 'fsvm3', 'fsvm4', 'fsvant', 'fpisc', 'fpnoite', 'fpbrinq', 'fponda', 'fpfundo', 'fprestr', 'fpl50'];
     const X = {}; K.forEach((k, i) => X[k] = $('#' + IDS[i]).checked); X.pTipo = $('#fptipo').value;
     const col = +($('#fcol').value || 0);
-    store.set('exig3', { div, a1, area: $('#farea').value, alt: $('#falt').value, lot: $('#flot').value, pav: $('#fpav').value, terrea: ter, col, glp, piro, ...X });
+    store.set('exig3', { div: divSel, intern: $('#fint').checked, a1, area: $('#farea').value, alt: $('#falt').value, lot: $('#flot').value, pav: $('#fpav').value, terrea: ter, col, glp, piro, ...X });
     const info = DIVS.find(x => x.cod === div);
     if (div === 'A-1' && a1 !== 'cond') {
       $('#fres').innerHTML = box('A-1 · Dispensada', `<p><b>${a1 === 'uni' ? 'Residência exclusivamente unifamiliar' : 'Residência unifamiliar no pavimento superior de edificação mista, até 2 pavimentos e com acessos independentes'}</b> é dispensada das exigências de segurança contra incêndio e pânico — a NT-01 não se aplica (item 2.2${a1 === 'uni' ? ' a' : ' b'}). Não há medidas nem CERCON a exigir.</p>${a1 === 'mista' ? '<p class="mot">A parte não residencial da edificação deve ser classificada pela sua própria divisão.</p>' : ''}${$('#ffv').checked || $('#fsave').checked ? '<p class="mot">Sistema fotovoltaico (NT-44 2.2) e recarga de veículos (NT-45 2.2) são apenas <b>recomendatórios</b> em edificações exclusivamente unifamiliares.</p>' : ''}<p class="mot">Exigências para A-1 só se aplicam a condomínios residenciais unifamiliares e loteamentos, nas áreas e edificações de uso comum (nota 1 da Tabela 5; itens 7.2.2.1 e 8.1.2).</p><a class="btn alt" href="#/doc/NT-01-2026/${byPage('NT-01-2026', 2)}">Ver item 2.2 da NT-01</a>`); return; }
@@ -629,7 +673,7 @@ function viewExig() {
       ci = fixedCols ? (cols.length === 1 ? 0 : col) : hIndex(alt, ter);
       why = especial ? 'Divisão com tabela própria' : 'Área > 750 m² ou altura > 12 m';
     } else { $('#fres').innerHTML = box('Atenção', 'Divisão sem tabela no Anexo A.'); return; }
-    const ctx = { div, a1, area, alt, ter, lot, pav, glp, piro, ...X };
+    const ctx = { div, divSel, clin, intern, a1, area, alt, ter, lot, pav, glp, piro, ...X, tab6: tab !== 'Tabela 5' };
     const lin = meds.map(m => {
       const n = parseCel(m.v[ci]); if (!n) return { m: m.m, st: 'no-tab' };
       const ev = /^Central de g/i.test(m.m) ? avaliaGLP(ctx) : avalia(n, notas, ctx);
@@ -648,7 +692,7 @@ function viewExig() {
     const docs = docsDe(ctx, lin);
     const esp = especiais(ctx, lin);
     const ntOf = x => x.extra ? ({ 'NT-06': 'NT-06-2023', 'NT-34': 'NT-34-2022', 'NT-07': 'NT-07-2022' })[x.extra] : EXIG.meds_nt[x.m];
-    const badge = s => ({ ok: '<span class="sb ok">EXIGIDO</span>', cond: '<span class="sb cond">CONDICIONAL</span>', rec: '<span class="sb rec">RECOMENDADO</span>', no: '<span class="sb no">NÃO SE APLICA</span>' }[s]);
+    const badge = s => ({ info: '<span class="sb info">PARÂMETRO</span>', ok: '<span class="sb ok">EXIGIDO</span>', cond: '<span class="sb cond">CONDICIONAL</span>', rec: '<span class="sb rec">RECOMENDADO</span>', no: '<span class="sb no">NÃO SE APLICA</span>' }[s]);
     const usedNotes = [...new Set(exig.flatMap(x => x.n))].sort((a, b) => a - b);
     const sup = n => n && n.length ? `<sup>${n.join(',')}</sup>` : '';
     const tableHtml = `<div class="ntab-wrap"><table class="ntab"><thead><tr><th>Medidas de segurança</th>${cols.map((c, i) => `<th class="${i === ci ? 'cur' : ''}">${esc(c)}</th>`).join('')}</tr></thead><tbody>${meds.map(m => `<tr><td>${esc(m.m)}</td>${m.v.map((v, i) => { const n = parseCel(v); return `<td class="${i === ci ? 'cur' : ''}">${n ? 'X' + sup(n) : (v ? '–' : '')}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div>`;
@@ -656,7 +700,10 @@ function viewExig() {
     const item = x => { const nt = ntOf(x); return `<div class="mi ${x.st}"><div class="mtop"><b>${esc(x.m)}${sup(x.n)}</b>${badge(x.st)}</div>${x.motivo ? `<div class="mot">${esc(x.motivo)}</div>` : ''}${x.n && x.n.length && x.st !== 'no' && !/^Central de g/i.test(x.m) ? x.n.map(n => `<div class="mot">Nota ${n}: ${esc(notas[n] || '')}</div>`).join('') : ''}${nt && S.docs[nt] ? `<a class="tbtn sm" href="#/doc/${nt}/0">${nt.replace(/-(\d{4}).*$/, '')} ›</a>` : ''}</div>`; };
     const docItem = d => `<div class="mi ${d.st} doc"><div class="mtop"><b>${esc(d.t)}</b>${badge(d.st)}</div><div class="mot">${esc(d.mot)}</div><div class="dref">${esc(d.ref)}</div></div>`;
     const nOk = exig.filter(x => x.st !== 'no').length;
-    $('#fres').innerHTML = box(`${esc(tab)} · ${div}`, `
+    const alias = divSel === 'H-6' && !intern
+      ? `<div class="warn"><b>H-6 → H-5.</b> A Tabela 1 da NT-01/2026 não tem mais a divisão H-6: clínicas médicas, consultórios, hemodiálise e ambulatórios <b>sem internação</b> passaram a ser <b>H-5</b> (quadro de Principais Alterações da NT-01 Anexo A). As medidas seguem a ${esc(tab)}${tab === 'Tabela 5' ? ' (coluna H-1, H-4 e H-5)' : ''}. As NTs complementares (NT-08, 09, 11, 15, 17 e 22) ainda chamam a clínica de “H-6”: os parâmetros delas estão no bloco <b>Clínica/consultório</b> abaixo.</div>`
+      : intern ? `<div class="warn"><b>${divSel} com internação → H-3.</b> Nota genérica “a” da Tabela 6H.3 (NT-01/2026 Anexo A): “Caso haja internação na divisão H-6 (clínica), a edificação será enquadrada como H-3.”</div>` : '';
+    $('#fres').innerHTML = box(`${esc(tab)} · ${divSel}${div !== divSel ? ' → ' + div : ''}`, `${alias}
       <div class="kv"><span>Divisão</span><b>${div} · ${esc(div === 'A-1' ? 'Condomínio unifamiliar / loteamento (áreas comuns)' : info.nome)}</b></div>
       ${isNaN(area) ? '' : `<div class="kv"><span>Área${div === 'A-1' ? ' (comum)' : ''}</span><b>${area.toLocaleString('pt-BR')} m²</b></div>`}
       ${isNaN(lot) ? '' : `<div class="kv"><span>Lotação</span><b>${lot.toLocaleString('pt-BR')} pessoas</b></div>`}
@@ -675,7 +722,7 @@ function viewExig() {
       <div class="row2"><a class="btn alt" href="${link('NT-01-2026-AnexoA', 'Tabela 7')}">Tabela 7 · Subsolos</a><a class="btn alt" href="${link('NT-01-2026-AnexoA', 'Tabela 8')}">Tabela 8 · Riscos</a></div>
       <a class="btn ghost" href="#/doc/NT-01-2026-AnexoA/${byPage('NT-01-2026-AnexoA', pag)}">Ver ${esc(tab)} na norma (p. ${pag})</a>`);
     const lbl = s => s === 'cond' ? ' (condicional)' : s === 'rec' ? ' (recomendatório)' : '';
-    $('#fcopy').onclick = () => copyText(`Exigências – ${tab} (NT-01/2026 Anexo A) – ${div}${isNaN(area) ? '' : ' – ' + area.toLocaleString('pt-BR') + ' m²'} – ${cols[ci]}\n\nMEDIDAS DE SEGURANÇA:\n` + ord(exig).filter(x => x.st !== 'no').map(x => `- ${x.m}${lbl(x.st)}`).join('\n') + `\n\nDOCUMENTOS:\n` + ord(docs).filter(d => d.st !== 'no').map(d => `- ${d.t}${lbl(d.st)} [${d.ref}]`).join('\n') + [...new Set(esp.map(e => e.sec))].map(sec => `\n\n${sec.toUpperCase()}:\n` + ord(esp.filter(e => e.sec === sec)).map(d => `- ${d.t}${lbl(d.st)} [${d.ref}]`).join('\n')).join(''));
+    $('#fcopy').onclick = () => copyText(`Exigências – ${tab} (NT-01/2026 Anexo A) – ${divSel}${div !== divSel ? ' (enquadrada como ' + div + ')' : ''}${isNaN(area) ? '' : ' – ' + area.toLocaleString('pt-BR') + ' m²'} – ${cols[ci]}\n\nMEDIDAS DE SEGURANÇA:\n` + ord(exig).filter(x => x.st !== 'no').map(x => `- ${x.m}${lbl(x.st)}`).join('\n') + `\n\nDOCUMENTOS:\n` + ord(docs).filter(d => d.st !== 'no').map(d => `- ${d.t}${lbl(d.st)} [${d.ref}]`).join('\n') + [...new Set(esp.map(e => e.sec))].map(sec => `\n\n${sec.toUpperCase()}:\n` + ord(esp.filter(e => e.sec === sec)).map(d => `- ${d.t}${lbl(d.st)} [${d.ref}]`).join('\n')).join(''));
     $('#fres').scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
   $('#fgo').onclick = calc;
@@ -754,6 +801,194 @@ function editModelo(m, done) {
   };
   if ($('#ereset')) $('#ereset').onclick = () => { const ed = store.get('modelos_ed', {}); delete ed[m.key]; store.set('modelos_ed', ed); sh.hidden = true; toast('Original restaurado'); done(); };
   if ($('#edel')) $('#edel').onclick = () => { store.set('modelos_novos', store.get('modelos_novos', []).filter(y => 'n' + y.id !== m.key)); sh.hidden = true; toast('Modelo excluído'); done(); };
+}
+
+/* ---------- CHECK-LIST DO SIAPI (opções do campo "Exigência" do formulário digital) ---------- */
+// relatório atual: { prot, razao, itens: [{ i, c, obs, ok }], upd } — i = posição na lista (há códigos repetidos, ex.: 1.6)
+function siapiRel() {
+  const r = store.get('siapi_rel', null) || { prot: '', razao: '', itens: [] };
+  r.itens = (r.itens || []).map(x => { if (SIAPI.itens[x.i] && SIAPI.itens[x.i][0] === x.c) return x; const j = SIAPI.itens.findIndex(y => y[0] === x.c); return j >= 0 ? { ...x, i: j } : null; }).filter(Boolean);
+  return r;
+}
+function siapiSave(r) { r.upd = new Date().toISOString(); store.set('siapi_rel', r); }
+// confirmação na própria página (o WebView do app não exibe confirm()/alert())
+function ask(msg, okLabel, fn) {
+  const sh = $('#sheet');
+  sh.innerHTML = `<div class="panel"><div class="grab"></div><h3>${esc(msg)}</h3><div class="row2"><button class="btn alt" id="ano">Cancelar</button><button class="btn" id="ayes">${esc(okLabel)}</button></div></div>`;
+  sh.hidden = false; sh.onclick = e => { if (e.target === sh) sh.hidden = true; };
+  $('#ano').onclick = () => sh.hidden = true;
+  $('#ayes').onclick = () => { sh.hidden = true; fn(); };
+}
+const SGRP = () => { if (!SIAPI.gmap) SIAPI.gmap = Object.fromEntries(SIAPI.grupos); return SIAPI.gmap; };
+function siapiFmt(r, modo) {
+  const L = r.itens.map(x => ({ c: SIAPI.itens[x.i][0], t: SIAPI.itens[x.i][1], o: (x.obs || '').trim() }));
+  const cab = [r.prot ? 'Protocolo: ' + r.prot : '', r.razao ? 'Estabelecimento: ' + r.razao : ''].filter(Boolean).join('\n');
+  if (modo === 'num') return L.map(x => x.c).join('\n');
+  if (modo === 'txt') return L.map(x => x.t).join('\n\n');
+  if (modo === 'obs') return L.filter(x => x.o).map(x => `${x.c}: ${x.o}`).join('\n');
+  if (modo === 'ia') return `Lance no SIAPI (CBMGO), no formulário digital do relatório de inspeção, as ${L.length} exigências abaixo, na ordem indicada.${r.prot ? '\nProtocolo: ' + r.prot : ''}${r.razao ? '\nEstabelecimento: ' + r.razao : ''}\n\nPara cada item: no campo "Exigência", selecione a opção com o CÓDIGO indicado (confira se o texto confere com o da lista do SIAPI); no campo "Observação", digite exatamente o texto indicado — quando estiver "(sem observação)", deixe o campo em branco. Não altere nem resuma os textos. Ao final, informe quais itens foram lançados e se algum código não foi encontrado.\n\n` + L.map((x, k) => `${k + 1}) Código: ${x.c}\n   Exigência: ${x.t}\n   Observação: ${x.o || '(sem observação)'}`).join('\n\n');
+  return (cab ? cab + '\n\n' : '') + 'EXIGÊNCIAS (SIAPI):\n\n' + L.map((x, k) => `${k + 1}) ${x.c} — ${x.t}${x.o ? '\n   Obs.: ' + x.o : ''}`).join('\n\n');
+}
+function siapiSearch(v) {
+  const q = v.trim(); if (!q) return null;
+  const { groups, nts } = parseQuery(q);
+  const codeQ = /^\d[\d.]*$/.test(q) ? q : null;
+  const G = SGRP(), out = [];
+  SIAPI.itens.forEach(([c, t, g], i) => {
+    let sc = 0;
+    if (codeQ) { if (c.startsWith(codeQ)) sc = 10 + (c === codeQ ? 5 : 0); else if (c.replace(/^0/, '').startsWith(codeQ)) sc = 8; else if (c.includes(codeQ)) sc = 4; }
+    if (!sc && groups.length) {
+      const h = snorm(c + ' ' + t + ' ' + G[g]); let ok = true;
+      for (const alts of groups) { if (alts.some(a => h.includes(a))) sc += 1; else ok = false; }
+      if (!ok) sc = 0; else { if (snorm(t).startsWith(groups[0][0])) sc += 0.5; if (groups.some(alts => alts.some(x => snorm(G[g]).includes(x)))) sc += 0.6; }
+    }
+    if (nts.length) { const n = nts.map(x => +x), gn = parseInt(g.replace(/^g/, ''), 10), st = snorm(t); const hit = n.some(k => k === gn || new RegExp('\\bnt[ -]?0?' + k + '\\b').test(st)); if (!hit) sc = 0; else if (!groups.length && !codeQ) sc = 1; }
+    if (sc > 0) out.push([sc, i]);
+  });
+  return out.sort((a, b) => b[0] - a[0] || a[1] - b[1]).map(x => x[1]);
+}
+function viewSiapi(q) {
+  let soSel = false;
+  $('#top').innerHTML = `<div class="hrow"><div class="htitle wrap">Check-list do SIAPI</div><a class="hbtn badgebtn" href="#/siapi/rel" aria-label="Relatório"><svg><use href="#i-clip"/></svg><i id="srelc"></i></a></div>
+    <div class="hsub">Toque na exigência para marcar · escreva a observação · copie nº ou texto</div>
+    <form class="searchbox" onsubmit="event.preventDefault();this.q.blur()"><svg><use href="#i-search"/></svg><input id="sq" name="q" type="search" value="${esc(q)}" placeholder="Nº (21.3) ou palavras (extintor, ART GLP, NT-20)" autocomplete="off" spellcheck="false"><button type="button" class="clear" id="sclear2">×</button></form>`;
+  setView(`<div class="chips" id="schips"></div><div id="sres"></div><div id="selbar" class="selbar" hidden></div>`);
+  const chips = () => {
+    const n = siapiRel().itens.length;
+    $('#schips').innerHTML = `<button class="chip${soSel ? '' : ' on'}" data-f="all">Todas · ${SIAPI.itens.length}</button><button class="chip${soSel ? ' on' : ''}" data-f="sel">Marcadas · ${n}</button><select id="sgo" class="chip sel-chip" aria-label="Ir para o grupo"><option value="">Ir para o grupo…</option>${SIAPI.grupos.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select>`;
+    document.querySelectorAll('#schips [data-f]').forEach(b => b.onclick = () => { soSel = b.dataset.f === 'sel'; render(); });
+    $('#sgo').onchange = e => { const k = e.target.value; if (!k) return; if ($('#sq').value || soSel) { $('#sq').value = ''; soSel = false; render(); } const el = document.getElementById('sg-' + k); if (el) { const v = $('#view'); v.scrollTop += el.getBoundingClientRect().top - v.getBoundingClientRect().top - 6; } e.target.value = ''; };
+    const c = $('#srelc'); if (c) { c.textContent = n || ''; c.hidden = !n; }
+  };
+  const card = (i, ts, r) => {
+    const [c, t, g] = SIAPI.itens[i]; const x = r.itens.find(y => y.i === i);
+    return `<div class="sx${x ? ' sel' : ''}" data-i="${i}"><div class="sxh" data-tog="${i}"><span class="ck"><input type="checkbox" tabindex="-1" ${x ? 'checked' : ''}><span></span></span><div class="sxb"><span class="sxc">${hl(esc(c), ts)}</span>${ts && ts.length ? `<small class="sxg">${esc(SGRP()[g])}</small>` : ''}<div class="sxt">${hl(esc(t), ts)}</div></div></div>
+      ${x ? `<div class="sxo"><textarea rows="2" data-obs="${i}" placeholder="Observação (opcional) — mesmo campo do SIAPI">${esc(x.obs || '')}</textarea><div class="ma"><button class="tbtn" data-cn="${i}">Copiar nº</button><button class="tbtn" data-ct="${i}">Copiar texto</button><button class="tbtn" data-co="${i}">Copiar obs.</button></div></div>` : ''}</div>`;
+  };
+  const selbar = r => {
+    const b = $('#selbar'); b.hidden = !r.itens.length; if (!r.itens.length) return;
+    b.innerHTML = `<span>${r.itens.length} no relatório</span><button id="scn">Copiar nºs</button><button class="go" id="srel">Relatório ›</button>`;
+    $('#scn').onclick = () => copyText(siapiFmt(siapiRel(), 'num')); $('#srel').onclick = () => location.hash = '#/siapi/rel';
+  };
+  const render = () => {
+    const v = $('#sq').value; history.replaceState(null, '', '#/siapi/' + encodeURIComponent(v));
+    const r = siapiRel(); const ts = v.trim() ? terms(v) : null;
+    let idx = siapiSearch(v);
+    if (soSel) idx = (idx || r.itens.map(x => x.i)).filter(i => r.itens.some(x => x.i === i));
+    let html;
+    if (idx) html = idx.length ? `<div class="meta" style="margin:0 2px 8px">${idx.length} exigência(s)</div><div class="list">${idx.map(i => card(i, ts, r)).join('')}</div>` : `<div class="empty"><svg><use href="#i-search"/></svg>${soSel ? 'Nenhuma exigência marcada.' : 'Nada encontrado. Tente menos palavras, parte do número (ex.: 21.3) ou sinônimos.'}</div>`;
+    else html = SIAPI.grupos.map(([k, l]) => { const its = SIAPI.itens.map((x, i) => x[2] === k ? i : -1).filter(i => i >= 0); return `<div class="sec-title" id="sg-${k}">${esc(l)} <small>${its.length}</small></div><div class="list">${its.map(i => card(i, null, r)).join('')}</div>`; }).join('') + `<p class="meta" style="margin-top:14px">${esc(SIAPI.fonte)}. Os textos são os do SIAPI, sem alteração.</p>`;
+    const vw = $('#view'), top = vw.scrollTop; $('#sres').innerHTML = html; vw.scrollTop = top;
+    wire(); chips(); selbar(r);
+  };
+  const wire = () => {
+    const it = i => SIAPI.itens[+i];
+    document.querySelectorAll('[data-tog]').forEach(h => h.onclick = () => {
+      const i = +h.dataset.tog, r = siapiRel(), k = r.itens.findIndex(x => x.i === i);
+      const tira = () => { const y = siapiRel(); y.itens = y.itens.filter(x => x.i !== i); siapiSave(y); render(); };
+      if (k >= 0) { if ((r.itens[k].obs || '').trim()) ask('Desmarcar e apagar a observação deste item?', 'Desmarcar', tira); else tira(); return; }
+      r.itens.push({ i, c: it(i)[0], obs: '' }); siapiSave(r); render();
+      const ta = document.querySelector(`[data-obs="${i}"]`); if (ta) ta.closest('.sx').scrollIntoView({ block: 'nearest' });
+    });
+    let tm; document.querySelectorAll('[data-obs]').forEach(ta => { const g = () => { ta.style.height = 'auto'; ta.style.height = Math.max(ta.scrollHeight + 2, 52) + 'px'; }; g();
+      ta.oninput = () => { g(); clearTimeout(tm); tm = setTimeout(() => { const r = siapiRel(); const x = r.itens.find(y => y.i === +ta.dataset.obs); if (x) { x.obs = ta.value; siapiSave(r); } }, 250); };
+      ta.onblur = () => { const r = siapiRel(); const x = r.itens.find(y => y.i === +ta.dataset.obs); if (x) { x.obs = ta.value; siapiSave(r); } }; });
+    document.querySelectorAll('[data-cn]').forEach(b => b.onclick = () => copyText(it(b.dataset.cn)[0]));
+    document.querySelectorAll('[data-ct]').forEach(b => b.onclick = () => copyText(it(b.dataset.ct)[1]));
+    document.querySelectorAll('[data-co]').forEach(b => b.onclick = () => { const v = document.querySelector(`[data-obs="${b.dataset.co}"]`).value.trim(); v ? copyText(v) : toast('Observação vazia'); });
+  };
+  let tm; $('#sq').oninput = () => { clearTimeout(tm); tm = setTimeout(render, 200); };
+  $('#sclear2').onclick = () => { $('#sq').value = ''; render(); $('#sq').focus(); };
+  render();
+}
+function viewSiapiRel() {
+  bar('Relatório SIAPI', true, `<button class="hbtn" id="rlanc" aria-label="Modo lançamento">▶</button>`);
+  const r = siapiRel();
+  if (!r.itens.length) { setView(`<div class="empty"><svg><use href="#i-siapi"/></svg>Nenhuma exigência marcada.<br><br><a class="btn" href="#/siapi">Abrir o Check-list do SIAPI</a></div>`); $('#rlanc').hidden = true; return; }
+  const lanc = r.itens.filter(x => x.ok).length;
+  setView(`<div class="nform">
+      <div class="nf main"><div class="nfh"><label for="rprot">Protocolo</label><button class="tbtn sm" data-cpf="rprot">Copiar</button></div><input id="rprot" value="${esc(r.prot || '')}" placeholder="ex.: 2026/0123456" autocomplete="off"></div>
+      <div class="nf"><div class="nfh"><label for="rraz">Estabelecimento</label></div><input id="rraz" value="${esc(r.razao || '')}" placeholder="Razão social / nome fantasia (opcional)" autocomplete="off"></div></div>
+    <div class="sec-title">Copiar para o SIAPI</div>
+    <div class="cgrid"><button class="tbtn" data-fmt="num">① Só os números</button><button class="tbtn" data-fmt="txt">② Só os textos</button><button class="tbtn" data-fmt="obs">③ Só as observações</button><button class="tbtn" data-fmt="full">④ Relatório completo</button></div>
+    <button class="btn ia" id="ria">✦ Copiar pedido para o Claude (IA)</button>
+    <div class="row2" style="margin-top:8px"><button class="btn alt" id="rshare">Compartilhar</button><button class="btn alt" id="rnota">Salvar em nota</button></div>
+    <div class="sec-title">Exigências (${r.itens.length})${lanc ? ` · <span class="okc">${lanc} lançada(s)</span>` : ''}</div>
+    <div class="list">${r.itens.map((x, k) => { const [c, t] = SIAPI.itens[x.i]; return `<div class="sx sel rel${x.ok ? ' done' : ''}"><div class="rtop"><span class="sxn">${k + 1}</span><span class="sxc">${esc(c)}</span><span style="flex:1"></span><button class="mini" data-up="${k}" ${k ? '' : 'disabled'} aria-label="Subir">▲</button><button class="mini" data-dn="${k}" ${k < r.itens.length - 1 ? '' : 'disabled'} aria-label="Descer">▼</button><button class="mini" data-rm="${k}" aria-label="Remover">✕</button></div>
+      <div class="sxt">${esc(t)}</div>
+      <textarea rows="2" data-robs="${k}" placeholder="Observação (opcional)">${esc(x.obs || '')}</textarea>
+      <div class="ma"><button class="tbtn" data-rcn="${k}">Copiar nº</button><button class="tbtn" data-rct="${k}">Copiar texto</button><button class="tbtn" data-rco="${k}">Copiar obs.</button><label class="lck"><input type="checkbox" data-rok="${k}" ${x.ok ? 'checked' : ''}>Lançada</label></div></div>`; }).join('')}</div>
+    <a class="btn ghost" href="#/siapi" style="margin-top:12px">＋ Adicionar exigências</a>
+    <button class="btn ghost" id="rclear" style="margin-top:8px">Limpar relatório</button>
+    <p class="meta" style="margin-top:12px">Dica: no SIAPI, cole o <b>número</b> no campo de busca da Exigência e depois a <b>observação</b>. O botão ▶ no topo abre o modo lançamento, item a item.</p>`);
+  const cur = () => siapiRel();
+  const saveHead = () => { const x = cur(); x.prot = $('#rprot').value.trim(); x.razao = $('#rraz').value.trim(); siapiSave(x); };
+  $('#rprot').oninput = saveHead; $('#rraz').oninput = saveHead;
+  document.querySelector('[data-cpf="rprot"]').onclick = () => { const v = $('#rprot').value.trim(); v ? copyText(v) : toast('Protocolo vazio'); };
+  document.querySelectorAll('[data-fmt]').forEach(b => b.onclick = () => { const t = siapiFmt(cur(), b.dataset.fmt); t ? copyText(t) : toast('Nada a copiar'); });
+  $('#ria').onclick = () => copyText(siapiFmt(cur(), 'ia'));
+  $('#rshare').onclick = () => { const t = siapiFmt(cur(), 'full'); if (navigator.share) navigator.share({ text: t }).catch(() => {}); else copyText(t); };
+  $('#rnota').onclick = () => { const x = cur(); const n = { id: Date.now().toString(36), criado: new Date().toISOString(), atualizado: new Date().toISOString(), f: { protocolo: x.prot || '', razao: x.razao || '', exig: siapiFmt({ ...x, prot: '', razao: '' }, 'full').replace(/^EXIGÊNCIAS \(SIAPI\):\n\n/, '') } }; notasSet([n, ...notasGet()]); toast('Nota criada'); location.hash = '#/nota/' + n.id; };
+  const mut = f => { const x = cur(); f(x); siapiSave(x); viewSiapiRel(); };
+  document.querySelectorAll('[data-up]').forEach(b => b.onclick = () => mut(x => { const k = +b.dataset.up; [x.itens[k - 1], x.itens[k]] = [x.itens[k], x.itens[k - 1]]; }));
+  document.querySelectorAll('[data-dn]').forEach(b => b.onclick = () => mut(x => { const k = +b.dataset.dn; [x.itens[k + 1], x.itens[k]] = [x.itens[k], x.itens[k + 1]]; }));
+  document.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { const k = +b.dataset.rm, go = () => mut(x => x.itens.splice(k, 1)); (cur().itens[k].obs || '').trim() ? ask('Remover este item e a observação?', 'Remover', go) : go(); });
+  document.querySelectorAll('[data-rok]').forEach(c => c.onchange = () => mut(x => { x.itens[+c.dataset.rok].ok = c.checked; }));
+  let tm; document.querySelectorAll('[data-robs]').forEach(ta => { const g = () => { ta.style.height = 'auto'; ta.style.height = Math.max(ta.scrollHeight + 2, 52) + 'px'; }; g();
+    const sv = () => { const x = cur(); const it = x.itens[+ta.dataset.robs]; if (it) { it.obs = ta.value; siapiSave(x); } };
+    ta.oninput = () => { g(); clearTimeout(tm); tm = setTimeout(sv, 250); }; ta.onblur = sv; });
+  const item = k => SIAPI.itens[cur().itens[k].i];
+  document.querySelectorAll('[data-rcn]').forEach(b => b.onclick = () => copyText(item(+b.dataset.rcn)[0]));
+  document.querySelectorAll('[data-rct]').forEach(b => b.onclick = () => copyText(item(+b.dataset.rct)[1]));
+  document.querySelectorAll('[data-rco]').forEach(b => b.onclick = () => { const v = (cur().itens[+b.dataset.rco].obs || '').trim(); v ? copyText(v) : toast('Observação vazia'); });
+  $('#rclear').onclick = () => {
+    const sh = $('#sheet'); sh.innerHTML = `<div class="panel"><div class="grab"></div><h3>Limpar o relatório?</h3><p class="meta">Remove as ${r.itens.length} exigências marcadas e as observações. Para guardar, use antes “Salvar em nota”.</p><div class="row2"><button class="btn alt" id="dno">Cancelar</button><button class="btn" id="dyes">Limpar</button></div></div>`;
+    sh.hidden = false; sh.onclick = e => { if (e.target === sh) sh.hidden = true; };
+    $('#dno').onclick = () => sh.hidden = true;
+    $('#dyes').onclick = () => { siapiSave({ prot: '', razao: '', itens: [] }); sh.hidden = true; toast('Relatório limpo'); viewSiapiRel(); };
+  };
+  $('#rlanc').onclick = () => siapiLanc(0);
+}
+// modo lançamento: um item por vez, com botões grandes de cópia
+function siapiLanc(k) {
+  const r = siapiRel(); if (!r.itens.length) return;
+  k = Math.max(0, Math.min(k, r.itens.length - 1));
+  const x = r.itens[k], [c, t] = SIAPI.itens[x.i];
+  const sh = $('#sheet');
+  sh.innerHTML = `<div class="panel lanc"><div class="grab"></div><h3>Lançamento · ${k + 1} de ${r.itens.length}</h3>
+    <div class="lcode">${esc(c)}</div><div class="sxt">${esc(t)}</div>
+    ${(x.obs || '').trim() ? `<div class="lobs"><b>Observação:</b> ${esc(x.obs.trim())}</div>` : '<div class="meta">Sem observação.</div>'}
+    <div class="row2" style="margin-top:12px"><button class="btn" id="lcn">Copiar nº</button><button class="btn alt" id="lco" ${(x.obs || '').trim() ? '' : 'disabled'}>Copiar obs.</button></div>
+    <button class="btn ghost" id="lct" style="margin-top:8px">Copiar texto da exigência</button>
+    <div class="pager"><button id="lprev" ${k ? '' : 'disabled'}>◂ Anterior</button><button id="lnext">${k < r.itens.length - 1 ? 'Lançada · próxima ▸' : 'Lançada · concluir ✓'}</button></div></div>`;
+  sh.hidden = false; sh.onclick = e => { if (e.target === sh) { sh.hidden = true; viewSiapiRel(); } };
+  $('#lcn').onclick = () => copyText(c); $('#lct').onclick = () => copyText(t); $('#lco').onclick = () => copyText(x.obs.trim());
+  $('#lprev').onclick = () => siapiLanc(k - 1);
+  $('#lnext').onclick = () => { const y = siapiRel(); y.itens[k].ok = true; siapiSave(y); if (k < y.itens.length - 1) siapiLanc(k + 1); else { sh.hidden = true; toast('Todas lançadas ✓'); viewSiapiRel(); } };
+}
+
+/* ---------- backup / restauração dos dados locais ---------- */
+const BKEYS = ['notas', 'siapi_rel', 'modelos_ed', 'modelos_novos', 'salvos', 'recentes', 'exig3', 'tema', 'fs2', 'fit', 'orig'];
+function backupSheet() {
+  const sh = $('#sheet');
+  sh.innerHTML = `<div class="panel"><div class="grab"></div><h3>Backup dos dados</h3>
+    <p class="meta">Notas, relatório do SIAPI, modelos editados/criados e trechos salvos ficam só neste aparelho. Gere um backup antes de trocar de celular ou reinstalar o app.</p>
+    <div class="row2"><button class="btn" id="bkcopy">Copiar backup</button><button class="btn alt" id="bkshare">Compartilhar</button></div>
+    <div class="sec-title">Restaurar</div>
+    <textarea id="bkin" rows="5" placeholder="Cole aqui o texto do backup"></textarea>
+    <button class="btn ghost" id="bkrest" style="margin-top:8px">Restaurar backup</button></div>`;
+  sh.hidden = false; sh.onclick = e => { if (e.target === sh) sh.hidden = true; };
+  const dump = () => JSON.stringify({ app: APPNAME, ver: APPVER, em: new Date().toISOString(), dados: Object.fromEntries(BKEYS.map(k => [k, store.get(k, null)]).filter(([, v]) => v !== null)) });
+  $('#bkcopy').onclick = () => copyText(dump());
+  $('#bkshare').onclick = () => { const t = dump(); if (navigator.share) navigator.share({ title: 'Backup VistoriaGO', text: t }).catch(() => {}); else copyText(t); };
+  $('#bkrest').onclick = () => {
+    let o; try { o = JSON.parse($('#bkin').value.trim()); } catch (e) { toast('Texto de backup inválido'); return; }
+    if (!o || o.app !== APPNAME || !o.dados) { toast('Este texto não é um backup do VistoriaGO'); return; }
+    ask('Substituir os dados atuais pelos do backup de ' + fmtData(o.em) + '?', 'Restaurar', () => {
+      Object.entries(o.dados).forEach(([k, v]) => { if (BKEYS.includes(k)) store.set(k, v); });
+      applyTheme(); toast('Backup restaurado'); route();
+    });
+  };
 }
 
 /* ---------- opções de ART's e Anexos para as notas ---------- */
@@ -866,7 +1101,7 @@ function viewNota(id) {
   setView(`<div class="meta" style="margin:0 2px 8px">Criada em ${fmtData(n.criado)} · salva automaticamente</div>
     <div class="nform">${NFIELDS.map(([k, t, ty, ph]) => `<div class="nf${k === 'protocolo' ? ' main' : ''}"><div class="nfh"><label for="n_${k}">${esc(t)}</label><button class="tbtn sm" data-cp="${k}">Copiar</button></div>
       ${ty === 'input' ? `<input id="n_${k}" data-k="${k}" value="${esc(n.f[k] || '')}" placeholder="${esc(ph)}" autocomplete="off">` : `<textarea id="n_${k}" data-k="${k}" rows="${k === 'exig' ? 6 : 3}" placeholder="${esc(ph)}">${esc(n.f[k] || '')}</textarea>`}
-      ${k === 'exig' ? '<button class="tbtn sm" id="nmod" style="margin-top:6px">＋ Inserir do Check-list de exigências</button>' : ''}${k === 'art' || k === 'anexos' ? optsBlock(k) : ''}</div>`).join('')}</div>
+      ${k === 'exig' ? '<div class="ma" style="margin-top:6px"><button class="tbtn sm" id="nmod">＋ Check-list de exigências</button><button class="tbtn sm" id="nsiapi">＋ Check-list do SIAPI</button></div>' : ''}${k === 'art' || k === 'anexos' ? optsBlock(k) : ''}</div>`).join('')}</div>
     <div class="selbar" style="position:static;margin-top:14px"><span>Nota completa</span><button id="nshare">Compartilhar</button><button class="go" id="ncopy">Copiar tudo</button></div>`);
   const save = () => { const l = notasGet(); const x = l.find(y => y.id === id); if (!x) return; document.querySelectorAll('[data-k]').forEach(e => x.f[e.dataset.k] = e.value); x.atualizado = new Date().toISOString(); notasSet(l); const ht = document.querySelector('#top .htitle'); if (ht) ht.textContent = x.f.protocolo ? 'Protocolo ' + x.f.protocolo : 'Nota de vistoria'; return x; };
   const grow = e => { if (e.tagName === 'TEXTAREA') { e.style.height = 'auto'; e.style.height = Math.max(e.scrollHeight + 2, 70) + 'px'; } };
@@ -891,6 +1126,19 @@ function viewNota(id) {
       document.querySelectorAll('[data-ins]').forEach(b => b.onclick = () => { const m = allModelos().find(x => x.key === b.dataset.ins); const ta = $('#n_exig'); ta.value = (ta.value.trim() ? ta.value.trim() + '\n\n' : '') + m.texto; grow(ta); save(); sh.hidden = true; toast('Exigência inserida'); });
     };
     $('#pq').oninput = draw; draw();
+  };
+  $('#nsiapi').onclick = () => {
+    const sh = $('#sheet'), rel = siapiRel();
+    const ins = t => { const ta = $('#n_exig'); ta.value = (ta.value.trim() ? ta.value.trim() + '\n\n' : '') + t; grow(ta); save(); sh.hidden = true; toast('Inserido'); };
+    sh.innerHTML = `<div class="panel"><div class="grab"></div><h3>Inserir do SIAPI</h3>${rel.itens.length ? `<button class="btn" id="psrel" style="margin-bottom:10px">Inserir relatório atual (${rel.itens.length} itens)</button>` : ''}<form class="searchbox" style="box-shadow:none;border:1.5px solid var(--line);margin:0 0 10px" onsubmit="event.preventDefault()"><svg><use href="#i-search"/></svg><input id="psq" type="search" placeholder="Nº ou palavras (ex.: 21.3, extintor)" autocomplete="off"></form><div id="psl" class="list"></div></div>`;
+    sh.hidden = false; sh.onclick = e => { if (e.target === sh) sh.hidden = true; };
+    if ($('#psrel')) $('#psrel').onclick = () => ins(siapiFmt({ ...rel, prot: '', razao: '' }, 'full').replace(/^EXIGÊNCIAS \(SIAPI\):\n\n/, ''));
+    const draw = () => {
+      const v = $('#psq').value, idx = (siapiSearch(v) || SIAPI.itens.map((_, i) => i)).slice(0, 60);
+      $('#psl').innerHTML = idx.map(i => `<button class="item" data-psi="${i}"><div class="ref">${esc(SIAPI.itens[i][0])}</div><div class="sn">${esc(SIAPI.itens[i][1])}</div></button>`).join('') || '<div class="empty">Nada encontrado.</div>';
+      document.querySelectorAll('[data-psi]').forEach(b => b.onclick = () => { const [c, t] = SIAPI.itens[+b.dataset.psi]; ins(`${c} — ${t}`); });
+    };
+    $('#psq').oninput = draw; draw();
   };
 }
 
